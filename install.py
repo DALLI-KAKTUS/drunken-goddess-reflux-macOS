@@ -47,7 +47,7 @@ def say(msg):
 
 
 def die(msg):
-    sys.exit(f"hata: {msg}")
+    sys.exit(f"error: {msg}")
 
 
 def run(cmd, **kw):
@@ -62,14 +62,14 @@ def pgrep(pattern):
 
 def check_host():
     if sys.platform != "darwin":
-        die("sadece macOS")
+        die("macOS only")
     if os.uname().machine != "arm64":
-        die("Apple silicon (M serisi) gerekli; D3DMetal Intel Mac'lerde yok")
+        die("needs Apple silicon; D3DMetal does not exist on Intel Macs")
     if subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode != 0:
-        die("Rosetta 2 kurulu değil: softwareupdate --install-rosetta --agree-to-license")
+        die("Rosetta 2 is not installed: softwareupdate --install-rosetta --agree-to-license")
     creator = [Path("/Applications/Sikarugir Creator.app"), HOME / "Applications/Sikarugir Creator.app"]
     if not SIK_SUPPORT.is_dir() and not any(p.exists() for p in creator):
-        die("Sikarugir bulunamadı. Kur: brew install --cask Sikarugir-App/sikarugir/sikarugir")
+        die("Sikarugir not found. Install it: brew install --cask Sikarugir-App/sikarugir/sikarugir")
 
 
 # ---------------------------------------------------------------- downloads
@@ -78,7 +78,7 @@ def download(url, dest):
     if dest.exists():
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
-    say(f"indiriliyor: {url.rsplit('/', 1)[-1]}")
+    say(f"downloading {url.rsplit('/', 1)[-1]}")
     tmp = dest.with_name(dest.name + ".part")
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA)) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, 1 << 20)
@@ -94,7 +94,7 @@ def newest_template():
     v = urllib.request.urlopen(urllib.request.Request(TEMPLATE_NEWEST, headers=UA)).read().decode().strip()
     v = v.removeprefix("Template-")
     if not re.fullmatch(r"\d+(\.\d+)+", v):
-        die(f"Sikarugir'in en yeni template sürümü okunamadı: {v!r}")
+        die(f"could not read Sikarugir's newest template version: {v!r}")
     return v
 
 
@@ -108,7 +108,7 @@ def extract(tar, dest):
 
 def get_template(version):
     if vtuple(version) < MIN_TEMPLATE:
-        die(f"Template {version} çok eski; en az {'.'.join(map(str, MIN_TEMPLATE))} gerekli (D3DMetal 4.0b3)")
+        die(f"Template {version} is too old; {'.'.join(map(str, MIN_TEMPLATE))} or newer is needed (D3DMetal 4.0b3)")
     cached = SIK_SUPPORT / "Template" / f"Template-{version}.app"
     if cached.is_dir():
         return cached
@@ -119,7 +119,7 @@ def get_template(version):
         out.mkdir(parents=True, exist_ok=True)
         extract(tar, out)
     if not app.is_dir():
-        die(f"template arşivinde {app.name} yok")
+        die(f"{app.name} is missing from the template archive")
     return app
 
 
@@ -143,7 +143,7 @@ class Wrapper:
 
     def check(self):
         if not (self.launcher.exists() and self.plist.exists()):
-            die(f"Sikarugir wrapper'ı değil: {self.app}")
+            die(f"not a Sikarugir wrapper: {self.app}")
 
     def running(self):
         return pgrep(str(self.contents / "SharedSupport"))
@@ -156,7 +156,7 @@ class Wrapper:
                     break
                 time.sleep(1)
         if self.running():
-            die("wrapper kapanmadı; oyunu ve Steam'i kapatıp tekrar dene")
+            die("the wrapper did not stop; quit the game and Steam, then try again")
 
     def set_plist(self, **values):
         with open(self.plist, "rb") as f:
@@ -172,22 +172,22 @@ class Wrapper:
         users = self.prefix / "drive_c/users"
         dirs = [d for d in users.iterdir() if d.is_dir() and d.name != "Public" and (d / "AppData").is_dir()]
         if not dirs:
-            die("prefix'te kullanıcı klasörü yok")
+            die("no user folder in the prefix")
         return max(dirs, key=lambda d: d.stat().st_mtime)
 
 
 def build_wrapper(name, appid, template, engine):
     w = Wrapper(WRAPPERS / f"{name}.app")
     if w.app.exists():
-        die(f"{w.app} zaten var. Var olan wrapper için: python3 install.py fix \"{w.app}\"")
+        die(f"{w.app} already exists. For an existing wrapper: python3 install.py fix \"{w.app}\"")
     WRAPPERS.mkdir(parents=True, exist_ok=True)
-    say(f"wrapper oluşturuluyor: {w.app}")
+    say(f"creating wrapper {w.app}")
     run(["/usr/bin/ditto", str(template), str(w.app)])
     with tempfile.TemporaryDirectory(dir=WRAPPERS) as tmp:
         extract(engine, tmp)
         bundle = Path(tmp) / "wswine.bundle"
         if not bundle.is_dir():
-            die("motor arşivinde wswine.bundle yok")
+            die("wswine.bundle is missing from the engine archive")
         wine = w.contents / "SharedSupport/wine"
         if wine.exists():
             shutil.rmtree(wine)
@@ -202,10 +202,10 @@ def build_wrapper(name, appid, template, engine):
         "Program Name and Path": "/Program Files (x86)/Steam/steam.exe",
         "Program Flags": f"-silent -applaunch {appid}",
     })
-    say("Wine prefix oluşturuluyor (1-2 dakika)")
+    say("creating the Wine prefix (1-4 minutes)")
     run([str(w.launcher), "WSS-wineprefixcreate"], capture_output=True)
     if not (w.prefix / "drive_c").is_dir():
-        die("prefix oluşturulamadı")
+        die("could not create the prefix")
     return w
 
 
@@ -213,7 +213,7 @@ def install_steam(w):
     if (w.steam / "steam.exe").is_file():
         return
     setup = download(STEAM_SETUP, CACHE / "SteamSetup.exe")
-    say("Steam kuruluyor; kurulum penceresi açılırsa 'Install' ile devam et, sonunda 'Run Steam' işaretini kaldır")
+    say("installing Steam; if its setup window opens, click Install, and untick 'Run Steam' at the end")
     subprocess.run([str(w.launcher), "WSS-installer", str(setup)], capture_output=True)
     for _ in range(900):
         if (w.steam / "steam.exe").is_file():
@@ -222,7 +222,7 @@ def install_steam(w):
     time.sleep(5)
     w.stop()
     if not (w.steam / "steam.exe").is_file():
-        die("Steam kurulamadı")
+        die("Steam could not be installed")
 
 
 # ---------------------------------------------------------------- fixes
@@ -248,7 +248,7 @@ def set_retina(w):
         text = text.rstrip("\n") + f"\n\n[Software\\\\Wine\\\\Mac Driver] {int(time.time())}\n#time=0\n{line}"
     with open(reg, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(text)
-    say("Retina modu açık")
+    say("Retina mode on")
 
 
 def screen_size():
@@ -317,7 +317,7 @@ def set_resolution(ini, width, height):
             target = section_with("Version") or section_with(k)
     with open(ini, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(text)
-    say(f"oyun çözünürlüğü {width}x{height}, pencereli tam ekran")
+    say(f"game set to {width}x{height}, windowed fullscreen")
 
 
 def game_icon(w):
@@ -354,7 +354,7 @@ def make_launcher(w, name):
         shutil.copy(icns, w.contents / "Resources/Configure.icns")
     run(["/usr/bin/codesign", "--force", "--deep", "-s", "-", str(app)], capture_output=True)
     os.utime(app)
-    say(f"başlatıcı: {app}")
+    say(f"launcher: {app}")
 
 
 def wait_for(cond, every=10):
@@ -371,7 +371,7 @@ def game_running():
 def target_size(a):
     if a.width and a.height:
         return a.width, a.height
-    return screen_size() or die("ekran çözünürlüğü okunamadı; --width ve --height ver")
+    return screen_size() or die("could not read the display resolution; pass --width and --height")
 
 
 def cmd_install(a):
@@ -384,27 +384,27 @@ def cmd_install(a):
     install_steam(w)
     set_retina(w)
 
-    say("Steam açılıyor: giriş yap ve oyunu yükle. İndirme bitince devam ediyorum.")
+    say("opening Steam: log in and install the game. This script continues when the download finishes.")
     run(["/usr/bin/open", str(w.app)])
     wait_for(lambda: installed(w, a.appid))
     wait_for(lambda: game_project(w, a.appid) is not None, 5)
     project = game_project(w, a.appid)
-    say("oyun indi")
+    say("game installed")
 
     pw.patch(w.app)  # the DLL is replaced, not rewritten, so a running Steam is fine
-    say("video yaması uygulandı")
+    say("video patch applied")
     make_launcher(w, a.name)
 
     ini = settings_ini(w, project)
     if not ini.is_file():
-        say("oyun ilk kez açılıyor ve ayar dosyasını oluşturuyor. Ana menüye gelince oyunu kapat.")
+        say("starting the game once so it writes its settings file. Quit the game when you reach the main menu.")
         if not game_running():
             run(["/usr/bin/open", str(w.app)])
         wait_for(ini.is_file, 5)
         wait_for(lambda: not game_running(), 5)
     w.stop()
     set_resolution(ini, *size)
-    say(f"hazır. Oyunu Uygulamalar'daki '{a.name}' ile aç.")
+    say(f"done. Start the game with '{a.name}' in Applications.")
 
 
 def cmd_fix(a):
@@ -413,32 +413,32 @@ def cmd_fix(a):
     size = target_size(a)
     w.stop()
     pw.patch(w.app)
-    say("video yaması uygulandı")
+    say("video patch applied")
     set_retina(w)
     project = game_project(w, a.appid)
     if project and settings_ini(w, project).is_file():
         set_resolution(settings_ini(w, project), *size)
     else:
-        say("oyunun ayar dosyası yok; oyunu bir kez açıp kapat ve bu komutu tekrar çalıştır")
+        say("the game has no settings file yet; start and quit the game once, then run this command again")
     if not a.no_launcher:
         make_launcher(w, a.name)
-    say("tamam")
+    say("done")
 
 
 def main():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--appid", type=int, default=4150720, help="Steam AppID (varsayılan 4150720)")
-    common.add_argument("--name", default="PUKEY GODDESS SHOT TRICK", help="wrapper ve başlatıcı adı")
-    common.add_argument("--width", type=int, help="oyun çözünürlüğü (varsayılan: ekranın çözünürlüğü)")
+    common.add_argument("--appid", type=int, default=4150720, help="Steam AppID (default 4150720)")
+    common.add_argument("--name", default="PUKEY GODDESS SHOT TRICK", help="name of the wrapper and the launcher")
+    common.add_argument("--width", type=int, help="game resolution (default: the display's resolution)")
     common.add_argument("--height", type=int)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("install", parents=[common], help="yeni wrapper, Steam, oyun ve tüm düzeltmeler")
-    i.add_argument("--template", help="Template sürümü (varsayılan: en yenisi)")
-    i.add_argument("--engine", default=DEFAULT_ENGINE, help=f"Wine motoru (varsayılan {DEFAULT_ENGINE})")
-    f = sub.add_parser("fix", parents=[common], help="var olan wrapper'a düzeltmeleri uygula")
+    i = sub.add_parser("install", parents=[common], help="new wrapper, Steam, the game and all fixes")
+    i.add_argument("--template", help="template version (default: the newest)")
+    i.add_argument("--engine", default=DEFAULT_ENGINE, help=f"Wine engine (default {DEFAULT_ENGINE})")
+    f = sub.add_parser("fix", parents=[common], help="apply the fixes to an existing wrapper")
     f.add_argument("wrapper")
-    f.add_argument("--no-launcher", action="store_true", help="Uygulamalar'a başlatıcı ekleme")
+    f.add_argument("--no-launcher", action="store_true", help="do not add a launcher to Applications")
     a = ap.parse_args()
     {"install": cmd_install, "fix": cmd_fix}[a.cmd](a)
 
