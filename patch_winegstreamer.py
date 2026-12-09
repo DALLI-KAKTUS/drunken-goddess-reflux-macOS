@@ -17,7 +17,7 @@ Usage:
     patch_winegstreamer.py /path/to/Wrapper.app --revert   # restore original
     patch_winegstreamer.py /path/to/Wrapper.app --check    # report only
 """
-import argparse, shutil, struct, sys, uuid
+import argparse, os, shutil, struct, sys, tempfile, uuid
 from pathlib import Path
 
 GUIDS = {
@@ -72,48 +72,78 @@ def find_sites(d):
     return sites
 
 
+def dll_path(wrapper):
+    p = Path(wrapper)
+    if p.suffix.lower() == ".dll":
+        return p
+    return p / "Contents/SharedSupport/wine/lib/wine/x86_64-windows/winegstreamer.dll"
+
+
+def write_atomic(path, data):
+    """Write to a temp file and rename it over path, so a process that has the
+    old file mapped keeps its copy intact."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".winegstreamer-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def patch(wrapper, check=False, quiet=False):
+    """Apply the patch. Returns the number of sites changed (0 if already done)."""
+    log = (lambda *a: None) if quiet else print
+    dll = dll_path(wrapper)
+    if not dll.is_file():
+        raise SystemExit(f"not found: {dll}")
+    backup = dll.with_name(dll.name + ".orig")
+    d = bytearray(dll.read_bytes())
+    if CW_HACK in d:
+        log("warning: this DLL has CrossOver's 'hide NV12 on macOS' hack; "
+            "this script does not remove it, videos may still stay black")
+    sites = find_sites(d)
+    if not sites:
+        raise SystemExit("no matching code found; this Wine build is not supported")
+    for off, name, done in sites:
+        log(f"  {hex(off)}  {name}  {'already 0' if done else '1 -> 0'}")
+    todo = [s for s in sites if not s[2]]
+    if check or not todo:
+        if not todo:
+            log("already patched")
+        return 0
+    if not backup.exists():
+        shutil.copy2(dll, backup)
+    for off, _, _ in todo:
+        d[off + 9] = 0
+    write_atomic(dll, bytes(d))
+    log(f"patched {len(todo)} site(s); original saved as {backup.name}")
+    return len(todo)
+
+
+def revert(wrapper):
+    dll = dll_path(wrapper)
+    backup = dll.with_name(dll.name + ".orig")
+    if not backup.is_file():
+        raise SystemExit("no backup (.orig) to restore")
+    write_atomic(dll, backup.read_bytes())
+    backup.unlink()
+    print("restored original winegstreamer.dll")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wrapper", help="Sikarugir wrapper .app (or a winegstreamer.dll)")
     ap.add_argument("--revert", action="store_true")
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
-
-    p = Path(a.wrapper)
-    dll = p if p.suffix.lower() == ".dll" else p / "Contents/SharedSupport/wine/lib/wine/x86_64-windows/winegstreamer.dll"
-    if not dll.is_file():
-        sys.exit(f"not found: {dll}")
-    backup = dll.with_name(dll.name + ".orig")
-
     if a.revert:
-        if not backup.is_file():
-            sys.exit("no backup (.orig) to restore")
-        shutil.copy2(backup, dll)
-        backup.unlink()
-        print("restored original winegstreamer.dll")
-        return
-
-    d = bytearray(dll.read_bytes())
-    if CW_HACK in d:
-        print("warning: this DLL has CrossOver's 'hide NV12 on macOS' hack; "
-              "this script does not remove it, videos may still stay black")
-    sites = find_sites(d)
-    if not sites:
-        sys.exit("no matching code found; this Wine build is not supported")
-    for off, name, done in sites:
-        print(f"  {hex(off)}  {name}  {'already 0' if done else '1 -> 0'}")
-    todo = [s for s in sites if not s[2]]
-    if a.check:
-        return
-    if not todo:
-        print("already patched")
-        return
-    if not backup.exists():
-        shutil.copy2(dll, backup)
-    for off, _, _ in todo:
-        d[off + 9] = 0
-    dll.write_bytes(d)
-    print(f"patched {len(todo)} site(s); original saved as {backup.name}")
+        revert(a.wrapper)
+    else:
+        patch(a.wrapper, check=a.check)
 
 
 if __name__ == "__main__":
