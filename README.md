@@ -117,3 +117,8 @@ does not have that hack, so it is not needed here.
 - If another game misbehaves with the patch, undo it with
   `patch_winegstreamer.py --revert`.
 - Not affiliated with Sikarugir, CodeWeavers, Valve or the game's developer.
+
+## License
+
+[MIT](LICENSE). This repo contains only the scripts; it does not ship Wine,
+D3DMetal or any game files.
