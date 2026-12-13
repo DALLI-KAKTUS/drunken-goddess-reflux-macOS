@@ -251,6 +251,46 @@ def set_retina(w):
     say("Retina mode on")
 
 
+def set_vcruntime_overrides(w):
+    """Make Wine load the real Microsoft vcruntime DLLs. Wrapper must be stopped.
+
+    The game's launcher (Unreal's BootstrapPackagedGame) checks the file version
+    of vcruntime140_1.dll and msvcp140_2.dll. Wine answers with its own builtin
+    versions, which fail that check, so it shows the "Microsoft Visual C++
+    2015-2022 Redistributable is required" dialog on every launch even though
+    the redistributable is installed. Forcing the native DLLs fixes it.
+    """
+    reg = w.prefix / "user.reg"
+    with open(reg, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        text = f.read()
+    wanted = {"msvcp140_2": "native,builtin", "vcruntime140_1": "native,builtin"}
+    header = re.search(r"^\[Software\\\\Wine\\\\DllOverrides\][^\n]*\n", text, re.M)
+    if header:
+        nxt = text.find("\n[", header.end())
+        end = len(text) if nxt == -1 else nxt + 1
+        body = text[header.end():end]
+        for k, v in wanted.items():
+            line = f'"{k}"="{v}"\n'
+            if re.search(rf'^"{k}"=', body, re.M):
+                body = re.sub(rf'^"{k}"=[^\n]*\n', line, body, flags=re.M)
+            else:
+                m = re.match(r"(?:#[^\n]*\n)*", body)
+                body = body[:m.end()] + line + body[m.end():]
+        text = text[:header.end()] + body + text[end:]
+    else:
+        entries = "".join(f'"{k}"="{v}"\n' for k, v in wanted.items())
+        text = text.rstrip("\n") + f"\n\n[Software\\\\Wine\\\\DllOverrides] {int(time.time())}\n#time=0\n{entries}"
+    with open(reg, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(text)
+    missing = [n for n in ("vcruntime140_1.dll", "msvcp140_2.dll")
+               if not (w.prefix / "drive_c/windows/system32" / n).is_file()]
+    if missing:
+        say(f"vcruntime overrides set, but {', '.join(missing)} is not in system32 yet; "
+            "they only take effect once Steam has installed the redistributable")
+    else:
+        say("vcruntime overrides set")
+
+
 def screen_size():
     out = subprocess.run(["/usr/sbin/system_profiler", "SPDisplaysDataType"], capture_output=True, text=True).stdout
     m = re.search(r"Resolution:\s*(\d+)\s*x\s*(\d+)", out)
@@ -357,13 +397,137 @@ def make_launcher(w, name):
     say(f"launcher: {app}")
 
 
-def wait_for(cond, every=10):
+def wait_for(cond, every=10, timeout=None):
+    """Wait until cond() is true. Returns False when the timeout expires.
+
+    Existing callers pass no timeout and keep waiting forever, exactly as
+    before; the launcher subcommands below do pass one so a blocked start
+    reports itself instead of hanging.
+    """
+    start = time.time()
     while not cond():
+        if timeout is not None and time.time() - start > timeout:
+            return False
         time.sleep(every)
+    return True
 
 
 def game_running():
     return pgrep(r"Win64-Shipping\.exe")
+
+
+# ---------------------------------------------------------------- launcher control
+
+STEAM_WIN = "C:\\Program Files (x86)\\Steam"
+
+
+def installdir(w, appid):
+    m = re.search(r'"installdir"\s+"([^"]+)"', manifest(w, appid))
+    return (w.steam / "steamapps/common" / m.group(1)) if m else None
+
+
+def game_stub(w, appid):
+    """The game's own launcher (Unreal's BootstrapPackagedGame) inside the library."""
+    d = installdir(w, appid)
+    exe = d / f"{d.name}.exe" if d else None
+    return exe if exe and exe.is_file() else None
+
+
+def shipping_exe(w, appid):
+    d = installdir(w, appid)
+    if not d:
+        return None
+    for exe in d.glob("*/Binaries/Win64/*-Shipping.exe"):
+        return exe
+    return None
+
+
+def run_in_prefix(w, *lines):
+    """Run a short .bat inside the prefix.
+
+    Wine's start.exe cannot pass arguments to the program it starts, so a batch
+    file is the only way to call `steam.exe -applaunch <id>` on a running
+    wrapper.
+    """
+    bat = w.prefix / "drive_c/pukey_task.bat"
+    bat.write_bytes(("@echo off\r\n" + "\r\n".join(lines) + "\r\n").encode())
+    try:
+        subprocess.run([str(w.launcher), "WSS-installer", str(bat)], capture_output=True)
+    finally:
+        bat.unlink(missing_ok=True)
+
+
+def stub_running(w, appid):
+    exe = game_stub(w, appid)
+    return bool(exe) and pgrep(re.escape(exe.name))
+
+
+def wait_for_game(a, w):
+    if wait_for(game_running, 2, timeout=a.timeout):
+        say("game is up")
+        return
+    if stub_running(w, a.appid):
+        die('the launcher is waiting: click No on the "Microsoft Visual C++" dialog')
+    die("the game did not start; run `install.py status` to see what is running")
+
+
+def cmd_run(a):
+    w = Wrapper(WRAPPERS / f"{a.name}.app")
+    w.check()
+    if game_running():
+        say("the game is already running")
+        return
+    if w.running():
+        # `open` on an already-running app only brings it forward, so poke the
+        # running Steam instead of restarting the whole wrapper.
+        say("the wrapper is up, asking Steam to launch the game")
+        run_in_prefix(w, f'start "" "{STEAM_WIN}\\steam.exe" -applaunch {a.appid}')
+    else:
+        say("starting the wrapper")
+        run(["/usr/bin/open", str(w.app)])
+    wait_for_game(a, w)
+
+
+def cmd_open(a):
+    w = Wrapper(WRAPPERS / f"{a.name}.app")
+    w.check()
+    if not w.running():
+        die("the wrapper is not running; use `install.py run`")
+    if game_running():
+        say("the game is already running")
+        return
+    say("asking Steam to launch the game")
+    run_in_prefix(w, f'start "" "{STEAM_WIN}\\steam.exe" -applaunch {a.appid}')
+    wait_for_game(a, w)
+
+
+def cmd_exit(a):
+    w = Wrapper(WRAPPERS / f"{a.name}.app")
+    w.check()
+    if not w.running():
+        say("the wrapper is not running")
+        return
+    names = [x.name for x in (shipping_exe(w, a.appid), game_stub(w, a.appid)) if x]
+    if names and (game_running() or stub_running(w, a.appid)):
+        say("closing the game")
+        run_in_prefix(w, *[f'taskkill /IM "{n}"' for n in names])
+        wait_for(lambda: not (game_running() or stub_running(w, a.appid)), 1, timeout=15)
+    w.stop()
+    say("wrapper shut down")
+
+
+def cmd_status(a):
+    w = Wrapper(WRAPPERS / f"{a.name}.app")
+    if not w.app.exists():
+        die(f"wrapper not found: {w.app}")
+    print(f"wrapper   {'running' if w.running() else 'not running'}")
+    print(f"steam     {'running' if pgrep(r'steam\.exe') else 'not running'}")
+    if game_running():
+        print("game      running")
+    elif stub_running(w, a.appid):
+        print('game      launcher waiting (click No on the "Microsoft Visual C++" dialog)')
+    else:
+        print("game      not running")
 
 
 # ---------------------------------------------------------------- commands
@@ -383,6 +547,7 @@ def cmd_install(a):
     w = build_wrapper(a.name, a.appid, template, engine)
     install_steam(w)
     set_retina(w)
+    set_vcruntime_overrides(w)
 
     say("opening Steam: log in and install the game. This script continues when the download finishes.")
     run(["/usr/bin/open", str(w.app)])
@@ -415,6 +580,7 @@ def cmd_fix(a):
     pw.patch(w.app)
     say("video patch applied")
     set_retina(w)
+    set_vcruntime_overrides(w)
     project = game_project(w, a.appid)
     if project and settings_ini(w, project).is_file():
         set_resolution(settings_ini(w, project), *size)
@@ -439,8 +605,19 @@ def main():
     f = sub.add_parser("fix", parents=[common], help="apply the fixes to an existing wrapper")
     f.add_argument("wrapper")
     f.add_argument("--no-launcher", action="store_true", help="do not add a launcher to Applications")
+    for name, fn, hlp in (
+        ("run", cmd_run, "launch the game, starting the wrapper if it is not running"),
+        ("open", cmd_open, "wrapper is up but the game is not: launch the game"),
+        ("exit", cmd_exit, "quit the game and shut the wrapper down"),
+        ("status", cmd_status, "show wrapper / Steam / game state"),
+    ):
+        p = sub.add_parser(name, parents=[common], help=hlp)
+        if name in ("run", "open"):
+            p.add_argument("--timeout", type=int, default=180,
+                           help="seconds to wait for the game (default 180)")
     a = ap.parse_args()
-    {"install": cmd_install, "fix": cmd_fix}[a.cmd](a)
+    {"install": cmd_install, "fix": cmd_fix, "run": cmd_run,
+     "open": cmd_open, "exit": cmd_exit, "status": cmd_status}[a.cmd](a)
 
 
 if __name__ == "__main__":
