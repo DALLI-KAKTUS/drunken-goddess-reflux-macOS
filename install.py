@@ -158,6 +158,17 @@ class Wrapper:
         if self.running():
             die("the wrapper did not stop; quit the game and Steam, then try again")
 
+    def start(self):
+        """Open the wrapper. After stop() its launcher may quit at once the first
+        time without starting Wine; opening it again works."""
+        for _ in range(3):
+            run(["/usr/bin/open", str(self.app)])
+            for _ in range(15):
+                time.sleep(1)
+                if self.running():
+                    return
+        die("the wrapper did not start")
+
     def set_plist(self, **values):
         with open(self.plist, "rb") as f:
             pl = plistlib.load(f)
@@ -214,13 +225,25 @@ def install_steam(w):
         return
     setup = download(STEAM_SETUP, CACHE / "SteamSetup.exe")
     say("installing Steam; if its setup window opens, click Install, and untick 'Run Steam' at the end")
-    subprocess.run([str(w.launcher), "WSS-installer", str(setup)], capture_output=True)
-    for _ in range(900):
-        if (w.steam / "steam.exe").is_file():
-            break
-        time.sleep(1)
+    # The launcher only returns once everything the setup started has exited. If
+    # 'Run Steam' was left ticked that includes Steam itself, so don't block on it.
+    p = subprocess.Popen([str(w.launcher), "WSS-installer", str(setup)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def finished():
+        if p.poll() is not None:
+            return True
+        return ((w.steam / "steam.exe").is_file() and pgrep(r"\\Steam\\steam\.exe")
+                and not pgrep(r"\\SteamSetup\.exe"))
+
+    wait_for(finished, 1)
+    wait_for((w.steam / "steam.exe").is_file, 1, timeout=900)
     time.sleep(5)
     w.stop()
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        p.kill()
     if not (w.steam / "steam.exe").is_file():
         die("Steam could not be installed")
 
@@ -484,7 +507,7 @@ def cmd_run(a):
         run_in_prefix(w, f'start "" "{STEAM_WIN}\\steam.exe" -applaunch {a.appid}')
     else:
         say("starting the wrapper")
-        run(["/usr/bin/open", str(w.app)])
+        w.start()
     wait_for_game(a, w)
 
 
@@ -550,7 +573,7 @@ def cmd_install(a):
     set_vcruntime_overrides(w)
 
     say("opening Steam: log in and install the game. This script continues when the download finishes.")
-    run(["/usr/bin/open", str(w.app)])
+    w.start()
     wait_for(lambda: installed(w, a.appid))
     wait_for(lambda: game_project(w, a.appid) is not None, 5)
     project = game_project(w, a.appid)
@@ -564,7 +587,7 @@ def cmd_install(a):
     if not ini.is_file():
         say("starting the game once so it writes its settings file. Quit the game when you reach the main menu.")
         if not game_running():
-            run(["/usr/bin/open", str(w.app)])
+            w.start()
         wait_for(ini.is_file, 5)
         wait_for(lambda: not game_running(), 5)
     w.stop()
