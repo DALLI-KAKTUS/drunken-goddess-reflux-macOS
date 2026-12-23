@@ -59,7 +59,9 @@ python3 install.py fix ~/Applications/Sikarugir/"Your Wrapper.app"
 ```
 
 `--no-launcher` skips the launcher in Applications. `--width` and `--height`
-choose another resolution.
+choose another resolution. `--language schinese` (or `japanese`, `french`, ...)
+sets the language of the Steam client; it also works with `install`. The game
+has its own language menu.
 
 ### Video patch only
 

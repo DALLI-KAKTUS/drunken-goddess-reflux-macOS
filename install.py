@@ -291,6 +291,43 @@ def set_vcruntime_overrides(w):
         say("vcruntime overrides set")
 
 
+# Steam's own names for its interface languages
+STEAM_LANGUAGES = (
+    "arabic", "brazilian", "bulgarian", "czech", "danish", "dutch", "english", "finnish", "french",
+    "german", "greek", "hungarian", "indonesian", "italian", "japanese", "koreana", "latam",
+    "norwegian", "polish", "portuguese", "romanian", "russian", "schinese", "spanish", "swedish",
+    "tchinese", "thai", "turkish", "ukrainian", "vietnamese",
+)
+
+
+def set_reg_string(reg, section, name, value):
+    """Set a string value in a Wine registry file. The wrapper must be stopped."""
+    with open(reg, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        text = f.read()
+    line = f'"{name}"="{value}"\n'
+    header = "[" + section.replace("\\", "\\\\") + "]"
+    m = re.search(rf"^{re.escape(header)}[^\n]*\n(?:#[^\n]*\n)*", text, re.M | re.I)
+    if m:
+        nxt = text.find("\n[", m.end() - 1)
+        end = len(text) if nxt == -1 else nxt + 1
+        body = re.sub(rf'^"{re.escape(name)}"=[^\n]*\n', "", text[m.end():end], flags=re.M)
+        text = text[:m.end()] + line + body + text[end:]
+    else:
+        text = text.rstrip("\n") + f"\n\n{header} {int(time.time())}\n#time=0\n{line}"
+    with open(reg, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(text)
+
+
+def set_steam_language(w, language):
+    """Steam's interface language. The wrapper must be stopped.
+
+    The client reads it from Steamsteamglobal; changing only Software\\Valve\\Steam
+    leaves it in English."""
+    set_reg_string(w.prefix / "user.reg", r"Software\Valve\Steam", "Language", language)
+    set_reg_string(w.prefix / "user.reg", r"Software\Valve\Steamsteamglobal", "Language", language)
+    say(f"Steam language set to {language}")
+
+
 def screen_size():
     out = subprocess.run(["/usr/sbin/system_profiler", "SPDisplaysDataType"], capture_output=True, text=True).stdout
     m = re.search(r"Resolution:\s*(\d+)\s*x\s*(\d+)", out)
@@ -548,6 +585,8 @@ def cmd_install(a):
     install_steam(w)
     set_retina(w)
     set_vcruntime_overrides(w)
+    if a.language:
+        set_steam_language(w, a.language)
 
     say("opening Steam: log in and install the game. This script continues when the download finishes.")
     run(["/usr/bin/open", str(w.app)])
@@ -581,6 +620,8 @@ def cmd_fix(a):
     say("video patch applied")
     set_retina(w)
     set_vcruntime_overrides(w)
+    if a.language:
+        set_steam_language(w, a.language)
     project = game_project(w, a.appid)
     if project and settings_ini(w, project).is_file():
         set_resolution(settings_ini(w, project), *size)
@@ -605,6 +646,9 @@ def main():
     f = sub.add_parser("fix", parents=[common], help="apply the fixes to an existing wrapper")
     f.add_argument("wrapper")
     f.add_argument("--no-launcher", action="store_true", help="do not add a launcher to Applications")
+    for p in (i, f):
+        p.add_argument("--language", choices=STEAM_LANGUAGES, metavar="LANG",
+                       help="Steam interface language, e.g. schinese, japanese, french (default: leave as is)")
     for name, fn, hlp in (
         ("run", cmd_run, "launch the game, starting the wrapper if it is not running"),
         ("open", cmd_open, "wrapper is up but the game is not: launch the game"),
