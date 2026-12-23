@@ -442,19 +442,29 @@ def shipping_exe(w, appid):
     return None
 
 
-def run_in_prefix(w, *lines):
+def run_in_prefix(w, *lines, timeout=60):
     """Run a short .bat inside the prefix.
 
     Wine's start.exe cannot pass arguments to the program it starts, so a batch
     file is the only way to call `steam.exe -applaunch <id>` on a running
     wrapper.
+
+    On a running wrapper the launcher returns before the batch file has been
+    read, so the last line writes a marker and the file is kept until then.
     """
     bat = w.prefix / "drive_c/pukey_task.bat"
-    bat.write_bytes(("@echo off\r\n" + "\r\n".join(lines) + "\r\n").encode())
+    marker = w.prefix / "drive_c/pukey_task.done"
+    marker.unlink(missing_ok=True)
+    lines = ("@echo off", *lines, "echo done> C:\\pukey_task.done")
+    bat.write_bytes(("\r\n".join(lines) + "\r\n").encode())
     try:
-        subprocess.run([str(w.launcher), "WSS-installer", str(bat)], capture_output=True)
+        subprocess.Popen([str(w.launcher), "WSS-installer", str(bat)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not wait_for(marker.is_file, 0.5, timeout=timeout):
+            say(f"warning: the wrapper did not run the command within {timeout} seconds")
     finally:
         bat.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
 
 
 def stub_running(w, appid):
